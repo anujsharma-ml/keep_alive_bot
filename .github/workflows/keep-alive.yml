@@ -1,36 +1,33 @@
-name: Keep Streamlit Alive
+name: Wake Streamlit Apps
 
 on:
   schedule:
-    - cron: '*/20 * * * *'
+    - cron: "0 */12 * * *"
   workflow_dispatch:
 
 jobs:
-  run-bot:
+  wake-apps:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: "3.11"
 
       - name: Install dependencies
-        run: |
-          pip install selenium webdriver-manager
-          sudo apt-get update
-          sudo apt-get install -y google-chrome-stable
+        run: pip install selenium
 
-      - name: Run bot script
-        run: |
-          python bot.py
+      - name: Run wake-up script
+        run: python wake_apps.py
 
       - name: Upload error screenshots
-        uses: actions/upload-artifact@v4
         if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: error-screenshots
-          path: "*.png"
-          if-no-files-found: ignore
+          name: streamlit-error-screenshots
+          path: |
+            rag_error.png
+            car_error.png
