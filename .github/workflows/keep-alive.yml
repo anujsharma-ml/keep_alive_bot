@@ -21,7 +21,7 @@ jobs:
         run: pip install selenium
 
       - name: Run wake-up script
-        run: python wake_apps.py
+        run: python bot.py
 
       - name: Upload error screenshots
         if: always()
