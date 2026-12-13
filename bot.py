@@ -8,7 +8,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 
 # Apna Render backend URL yahan daalein (jahan FastAPI + static UI hosted hai)
-RENDER_BASE_URL = "https://your-medipulse-backend.onrender.com"
+RENDER_BASE_URL = "https://diabetes-bp-ai-rag-pipeline-h96v.onrender.com/"
 UI_URL = f"{RENDER_BASE_URL.rstrip('/')}/"
 CAR_URL = "https://endtoendcarpricepredictionpipeline-rb8enhmfsdb352bflp3n7r.streamlit.app/"
 
