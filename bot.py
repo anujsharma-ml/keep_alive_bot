@@ -1,10 +1,11 @@
 import time
 from selenium import webdriver
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 RAG_URL = "https://diabetesbpairagpipeline-egnh5crjjtbher5eczhmwx.streamlit.app/"
 CAR_URL = "https://endtoendcarpricepredictionpipeline-rb8enhmfsdb352bflp3n7r.streamlit.app/"
@@ -14,48 +15,109 @@ chrome_options.add_argument("--headless=new")
 chrome_options.add_argument("--no-sandbox")
 chrome_options.add_argument("--disable-dev-shm-usage")
 chrome_options.add_argument("--window-size=1920,1080")
-# Crucial: Avoid detection by setting a standard desktop browser User-Agent
-chrome_options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+chrome_options.add_argument(
+    "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
 
 driver = webdriver.Chrome(options=chrome_options)
-wait = WebDriverWait(driver, 30)
 
-def handle_streamlit_iframe():
-    """Switches to Streamlit iframe if present, otherwise stays in root."""
+
+def find_element_in_any_frame(driver, by, value, timeout=75):
+    """Searches default content and all iframes until a matching visible element is found."""
+    end_time = time.time() + timeout
+    last_exc = None
+
+    while time.time() < end_time:
+        driver.switch_to.default_content()
+        iframes = driver.find_elements(By.TAG_NAME, "iframe")
+        contexts = [None] + iframes
+
+        for frame in contexts:
+            try:
+                driver.switch_to.default_content()
+                if frame is not None:
+                    driver.switch_to.frame(frame)
+
+                elements = driver.find_elements(by, value)
+                for el in elements:
+                    if el.is_displayed():
+                        return el
+            except Exception as exc:
+                last_exc = exc
+
+        time.sleep(1)
+
     driver.switch_to.default_content()
-    try:
-        iframe = WebDriverWait(driver, 10).until(
-            EC.presence_of_element_located((By.TAG_NAME, "iframe"))
-        )
-        driver.switch_to.frame(iframe)
-        print("Switched inside Streamlit iframe.")
-    except Exception:
-        print("No iframe detected, working on default content.")
+    raise TimeoutException(f"Timed out after {timeout}s looking for {by}='{value}'") from last_exc
+
+
+def click_wake_button_if_present(driver, app_name):
+    """Checks root and iframes for a Streamlit sleep/wake button and clicks it."""
+    wake_xpath = (
+        "//button["
+        "contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'wake') "
+        "or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'back up') "
+        "or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'reboot') "
+        "or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'yes')"
+        "]"
+    )
+    end_time = time.time() + 15
+    while time.time() < end_time:
+        driver.switch_to.default_content()
+        contexts = [None] + driver.find_elements(By.TAG_NAME, "iframe")
+        for frame in contexts:
+            try:
+                driver.switch_to.default_content()
+                if frame is not None:
+                    driver.switch_to.frame(frame)
+                buttons = driver.find_elements(By.XPATH, wake_xpath)
+                for btn in buttons:
+                    if btn.is_displayed() and btn.is_enabled():
+                        print(f"[{app_name}] App was sleeping! Clicking wake-up button...")
+                        driver.execute_script("arguments[0].scrollIntoView(true);", btn)
+                        driver.execute_script("arguments[0].click();", btn)
+                        print(f"[{app_name}] Waiting for Streamlit app to boot...")
+                        time.sleep(25)
+                        return True
+            except Exception:
+                pass
+        time.sleep(1)
+
+    print(f"[{app_name}] No wake-up button found or app already awake.")
+    return False
+
+
+def wait_for_streamlit_shell(driver, app_name, timeout=75):
+    """Waits until Streamlit renders its main app container in root or any iframe."""
+    print(f"[{app_name}] Waiting for Streamlit app container...")
+    find_element_in_any_frame(
+        driver,
+        By.CSS_SELECTOR,
+        '[data-testid="stApp"], [data-testid="stMain"], .stApp',
+        timeout=timeout,
+    )
+    print(f"[{app_name}] Streamlit shell is ready.")
+
 
 def wake_up_app_if_needed(url, app_name):
     print(f"\n--- Checking {app_name} ---")
     print(f"Opening URL: {url}")
     driver.get(url)
-    time.sleep(5)  # Allow initial page bundle to load
+    time.sleep(5)
 
-    # Handle iframe first if Streamlit wraps the app
-    handle_streamlit_iframe()
+    click_wake_button_if_present(driver, app_name)
+    wait_for_streamlit_shell(driver, app_name, timeout=75)
 
-    # Look for Streamlit's official wake-up button or text selector
+
+def capture_failure_screenshot(filename, app_name):
     try:
-        print(f"[{app_name}] Checking for sleep / wake-up button...")
-        wake_btn = WebDriverWait(driver, 12).until(
-            EC.element_to_be_clickable((
-                By.XPATH,
-                "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'wake') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'back up') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'yes')]"
-            ))
-        )
-        print(f"[{app_name}] App was sleeping! Clicking wake-up button...")
-        driver.execute_script("arguments[0].click();", wake_btn)
-        print(f"[{app_name}] Waiting 25 seconds for initial app boot...")
-        time.sleep(25)
-    except Exception:
-        print(f"[{app_name}] No wake-up button found or app already awake.")
+        driver.switch_to.default_content()
+        driver.save_screenshot(filename)
+        print(f"[{app_name}] Saved '{filename}'")
+    except Exception as shot_err:
+        print(f"[{app_name}] Could not save screenshot '{filename}': {shot_err}")
+
 
 # ==========================================
 # PART 1: RAG BOT AUTOMATION
@@ -63,18 +125,21 @@ def wake_up_app_if_needed(url, app_name):
 try:
     wake_up_app_if_needed(RAG_URL, "RAG Bot")
 
-    # Re-verify iframe state in case page refreshed after wake-up
-    handle_streamlit_iframe()
-
     print("[RAG Bot] Searching for chat input box...")
-    input_box = wait.until(
-        EC.presence_of_element_located(
-            (By.CSS_SELECTOR, 'textarea[data-testid="stChatInputTextArea"], textarea')
-        )
+    input_box = find_element_in_any_frame(
+        driver,
+        By.CSS_SELECTOR,
+        'textarea[data-testid="stChatInputTextArea"], [data-testid="stChatInput"] textarea, textarea',
+        timeout=75,
     )
 
     print("[RAG Bot] Typing message and sending...")
-    input_box.click()
+    driver.execute_script("arguments[0].scrollIntoView(true);", input_box)
+    try:
+        input_box.click()
+    except Exception:
+        driver.execute_script("arguments[0].click();", input_box)
+
     input_box.send_keys("Hello")
     input_box.send_keys(Keys.RETURN)
 
@@ -83,8 +148,8 @@ try:
 
 except Exception as e:
     print(f"[RAG Bot] ERROR: {e}")
-    driver.save_screenshot("rag_error.png")
-    print("Saved 'rag_error.png'")
+    capture_failure_screenshot("rag_error.png", "RAG Bot")
+
 
 # ==========================================
 # PART 2: CAR PRICE PREDICTOR AUTOMATION
@@ -92,14 +157,16 @@ except Exception as e:
 try:
     wake_up_app_if_needed(CAR_URL, "Car Price App")
 
-    handle_streamlit_iframe()
-
     print("[Car Price App] Searching for button...")
-    calc_btn = wait.until(
-        EC.presence_of_element_located((
-            By.XPATH,
-            "//button[contains(., 'Calculate') or contains(., 'Price') or @data-testid='baseButton-secondary']"
-        ))
+    calc_btn = find_element_in_any_frame(
+        driver,
+        By.XPATH,
+        "//button["
+        "contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'calculate') "
+        "or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'predict') "
+        "or contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'price')"
+        "]",
+        timeout=75,
     )
 
     print("[Car Price App] Clicking action button...")
@@ -111,8 +178,7 @@ try:
 
 except Exception as e:
     print(f"[Car Price App] ERROR: {e}")
-    driver.save_screenshot("car_error.png")
-    print("Saved 'car_error.png'")
+    capture_failure_screenshot("car_error.png", "Car Price App")
 
 finally:
     driver.quit()
