@@ -1,13 +1,15 @@
 import time
+import urllib.request
 from selenium import webdriver
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-RAG_URL = "https://diabetesbpairagpipeline-egnh5crjjtbher5eczhmwx.streamlit.app/"
+# Apna Render backend URL yahan daalein (jahan FastAPI + static UI hosted hai)
+RENDER_BASE_URL = "https://your-medipulse-backend.onrender.com"
+UI_URL = f"{RENDER_BASE_URL.rstrip('/')}/"
 CAR_URL = "https://endtoendcarpricepredictionpipeline-rb8enhmfsdb352bflp3n7r.streamlit.app/"
 
 chrome_options = Options()
@@ -23,8 +25,33 @@ chrome_options.add_argument(
 driver = webdriver.Chrome(options=chrome_options)
 
 
+def ping_render_health(base_url, timeout=25):
+    """Pings Render backend first to wake cold-started container quickly."""
+    health_url = f"{base_url.rstrip('/')}/health"
+    try:
+        with urllib.request.urlopen(health_url, timeout=timeout) as resp:
+            print(f"[Render Backend] /health status: {resp.status}")
+    except Exception as exc:
+        print(f"[Render Backend] /health ping notice: {exc}")
+
+
+def wait_for_element(driver, by, value, timeout=75):
+    end_time = time.time() + timeout
+    last_exc = None
+    while time.time() < end_time:
+        try:
+            elements = driver.find_elements(by, value)
+            for el in elements:
+                if el.is_displayed():
+                    return el
+        except Exception as exc:
+            last_exc = exc
+        time.sleep(1)
+    raise TimeoutException(f"Timed out after {timeout}s looking for {by}='{value}'") from last_exc
+
+
 def find_element_in_any_frame(driver, by, value, timeout=75):
-    """Searches default content and all iframes until a matching visible element is found."""
+    """Searches default content and all iframes (for Streamlit apps)."""
     end_time = time.time() + timeout
     last_exc = None
 
@@ -77,7 +104,7 @@ def click_wake_button_if_present(driver, app_name):
                         print(f"[{app_name}] App was sleeping! Clicking wake-up button...")
                         driver.execute_script("arguments[0].scrollIntoView(true);", btn)
                         driver.execute_script("arguments[0].click();", btn)
-                        print(f"[{app_name}] Waiting for Streamlit app to boot...")
+                        print(f"[{app_name}] Waiting for app to boot...")
                         time.sleep(25)
                         return True
             except Exception:
@@ -86,28 +113,6 @@ def click_wake_button_if_present(driver, app_name):
 
     print(f"[{app_name}] No wake-up button found or app already awake.")
     return False
-
-
-def wait_for_streamlit_shell(driver, app_name, timeout=75):
-    """Waits until Streamlit renders its main app container in root or any iframe."""
-    print(f"[{app_name}] Waiting for Streamlit app container...")
-    find_element_in_any_frame(
-        driver,
-        By.CSS_SELECTOR,
-        '[data-testid="stApp"], [data-testid="stMain"], .stApp',
-        timeout=timeout,
-    )
-    print(f"[{app_name}] Streamlit shell is ready.")
-
-
-def wake_up_app_if_needed(url, app_name):
-    print(f"\n--- Checking {app_name} ---")
-    print(f"Opening URL: {url}")
-    driver.get(url)
-    time.sleep(5)
-
-    click_wake_button_if_present(driver, app_name)
-    wait_for_streamlit_shell(driver, app_name, timeout=75)
 
 
 def capture_failure_screenshot(filename, app_name):
@@ -120,44 +125,47 @@ def capture_failure_screenshot(filename, app_name):
 
 
 # ==========================================
-# PART 1: RAG BOT AUTOMATION
+# PART 1: MEDIPULSE RENDER BACKEND + NEW STATIC UI
 # ==========================================
 try:
-    wake_up_app_if_needed(RAG_URL, "RAG Bot")
+    ping_render_health(RENDER_BASE_URL)
+    print(f"\n--- Checking MediPulse UI ({UI_URL}) ---")
+    driver.get(UI_URL)
+    time.sleep(3)
 
-    print("[RAG Bot] Searching for chat input box...")
-    input_box = find_element_in_any_frame(
+    query_input = wait_for_element(driver, By.ID, "queryInput", timeout=75)
+    send_btn = wait_for_element(driver, By.ID, "sendBtn", timeout=30)
+
+    driver.execute_script("arguments[0].scrollIntoView(true);", query_input)
+    query_input.clear()
+    query_input.send_keys("Hello")
+    send_btn.click()
+
+    time.sleep(8)
+    print("[MediPulse UI] SUCCESS: Page loaded and test query sent.")
+
+except Exception as e:
+    print(f"[MediPulse UI] ERROR: {e}")
+    capture_failure_screenshot("medipulse_error.png", "MediPulse UI")
+
+
+# ==========================================
+# PART 2: CAR PRICE PREDICTOR AUTOMATION (STREAMLIT)
+# ==========================================
+try:
+    print(f"\n--- Checking Car Price App ({CAR_URL}) ---")
+    driver.get(CAR_URL)
+    time.sleep(5)
+
+    click_wake_button_if_present(driver, "Car Price App")
+    driver.switch_to.default_content()
+    find_element_in_any_frame(
         driver,
         By.CSS_SELECTOR,
-        'textarea[data-testid="stChatInputTextArea"], [data-testid="stChatInput"] textarea, textarea',
+        '[data-testid="stApp"], [data-testid="stMain"], .stApp',
         timeout=75,
     )
 
-    print("[RAG Bot] Typing message and sending...")
-    driver.execute_script("arguments[0].scrollIntoView(true);", input_box)
-    try:
-        input_box.click()
-    except Exception:
-        driver.execute_script("arguments[0].click();", input_box)
-
-    input_box.send_keys("Hello")
-    input_box.send_keys(Keys.RETURN)
-
-    time.sleep(10)
-    print("[RAG Bot] SUCCESS: Message sent successfully.")
-
-except Exception as e:
-    print(f"[RAG Bot] ERROR: {e}")
-    capture_failure_screenshot("rag_error.png", "RAG Bot")
-
-
-# ==========================================
-# PART 2: CAR PRICE PREDICTOR AUTOMATION
-# ==========================================
-try:
-    wake_up_app_if_needed(CAR_URL, "Car Price App")
-
-    print("[Car Price App] Searching for button...")
     calc_btn = find_element_in_any_frame(
         driver,
         By.XPATH,
